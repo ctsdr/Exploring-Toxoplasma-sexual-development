@@ -1,0 +1,1166 @@
+library(dplyr)
+library(Seurat)
+library(patchwork)
+library(plotly)
+
+
+
+# Load the gene expression data
+expression_matrix <- Read10X(data.dir = "~/Downloads/allCatD5D5InclDeeperSeq")
+seurat_object <- CreateSeuratObject(counts = expression_matrix)
+
+
+# Load the gene expression data
+expression_matrix <- Read10X(data.dir = "~/Downloads/allCatD5D5InclDeeperSeq")
+seurat_object <- CreateSeuratObject(counts = expression_matrix)
+
+# Load the gene expression data
+expression_matrix <- Read10X(data.dir = "~/Downloads/D5D6CatDay8InVitroTg56v2mChGFP")
+seurat_object <- CreateSeuratObject(counts = expression_matrix)
+
+
+
+expression_matrix <- Read10X(data.dir = "~/Downloads/Cat5_6DPI_8DPI_invitro")
+seurat_object <- CreateSeuratObject(counts = expression_matrix)
+
+# Load sample ID data and cluster
+sample_ids <- read.csv("~/Downloads/SampleID2.csv", row.names = 1, stringsAsFactors = FALSE)
+clusters <- read.csv("~/Downloads/Re-clusteringUpdated.csv", stringsAsFactors = F, header = T, row.names = 1, check.names = FALSE)
+
+
+# Find common cells between Seurat object and sample_ids
+common_cells <- intersect(colnames(seurat_object), rownames(clusters))
+common_cells <- intersect(colnames(seurat_object), rownames(sample_ids))
+seurat_object <- subset(seurat_object, cells = common_cells)
+common_cells <- intersect(common_cells, rownames(clusters))
+
+# Subset Seurat object to include only these common cells
+seurat_object <- subset(seurat_object, cells = common_cells)
+
+# Subset the sample_ids data to match the Seurat object
+sample_ids <- sample_ids[common_cells, , drop = FALSE]
+clusters <- clusters[common_cells, , drop = FALSE]
+
+# Add external cluster labels as metadata
+seurat_object <- AddMetaData(seurat_object, metadata = clusters, col.name = "clusters")
+
+# Add sample_id as metadata to Seurat object
+seurat_object <- AddMetaData(seurat_object, metadata = sample_ids, col.name = "sample_id")
+
+
+
+#For samples comparisons
+
+#downsample
+set.seed(123)  # reproducibility
+
+min_cells <- 972  # smallest sample size
+
+balanced_obj <- subset(
+  seurat_object,
+  cells = unlist(lapply(unique(seurat_object$sample_id), function(s) {
+    sample(
+      Cells(seurat_object)[seurat_object$sample_id == s],
+      min_cells
+    )
+  }))
+)
+
+# Check the new balance
+table(balanced_obj$sample_id)
+
+
+unique(balanced_obj$sample_id)
+
+
+# Reset identities
+Idents(balanced_obj) <- "sample_id"
+
+balanced_obj <- NormalizeData(balanced_obj, assay = "RNA", normalization.method = "LogNormalize")
+
+Layers(balanced_obj[["RNA"]])
+
+
+Idents(balanced_obj) <- "sample_id"
+
+de_5dpi <- FindMarkers(
+  balanced_obj,
+  ident.1 = "5_DPI",
+  ident.2 = c("6_DPI", "8_DPI_Invitro"),
+  assay = "RNA",
+  layer = "data"
+)
+
+de_6dpi <- FindMarkers(
+  balanced_obj,
+  ident.1 = "6_DPI",
+  ident.2 = c("5_DPI", "8_DPI_Invitro"),
+  assay = "RNA",
+  layer = "data"
+)
+
+de_8dpi <- FindMarkers(
+  balanced_obj,
+  ident.1 = "8_DPI_Invitro",
+  ident.2 = c("5_DPI", "6_DPI"),
+  assay = "RNA",
+  layer = "data"
+)
+
+get_expressed_genes <- function(obj, sample, min.cells = 1) {
+  cells <- WhichCells(obj, idents = sample)
+  mat <- GetAssayData(obj, assay = "RNA", layer = "counts")[, cells]
+  genes <- rownames(mat)[Matrix::rowSums(mat > 0) >= min.cells]
+  return(genes)
+}
+
+# Get expressed genes per sample
+genes_5dpi <- get_expressed_genes(balanced_obj, "5_DPI")
+genes_6dpi <- get_expressed_genes(balanced_obj, "6_DPI")
+genes_8dpi <- get_expressed_genes(balanced_obj, "8_DPI_Invitro")
+
+library(VennDiagram)
+
+# Example with 3 sets
+venn.plot <- venn.diagram(
+  x = list(
+    `5DPI` = genes_5dpi,
+    `6DPI` = genes_6dpi,
+    `8DPI` = genes_8dpi
+  ),
+  filename = NULL,  
+  fill = c("red", "blue", "green"),
+  alpha = 0.5,
+  cex = 3,        # Increase size of numbers inside diagram
+  cat.cex = 2.5,  # Size of category labels
+  main = "Transcript Overlap"
+)
+
+# Draw it
+grid::grid.newpage()
+grid::grid.draw(venn.plot)
+
+#extracting the source data:
+# EXACT unique regions
+only_5dpi <- genes_5dpi[!genes_5dpi %in% c(genes_6dpi, genes_8dpi)]
+only_6dpi <- genes_6dpi[!genes_6dpi %in% c(genes_5dpi, genes_8dpi)]
+only_8dpi <- genes_8dpi[!genes_8dpi %in% c(genes_5dpi, genes_6dpi)]
+
+# EXACT overlaps
+overlap_5_6 <- intersect(genes_5dpi, genes_6dpi)
+overlap_5_8 <- intersect(genes_5dpi, genes_8dpi)
+overlap_6_8 <- intersect(genes_6dpi, genes_8dpi)
+
+# EXACT center (all three)
+overlap_all <- Reduce(intersect, list(genes_5dpi, genes_6dpi, genes_8dpi))
+
+
+
+
+
+
+library(Seurat)
+library(scDblFinder)
+library(SingleCellExperiment)
+
+# 1. Set default layer for RNA assay 
+DefaultLayer(seurat_object[["RNA"]]) <- "counts.Gene Expression"
+
+# 2. Convert Seurat to SingleCellExperiment for scDblFinder
+sce <- as.SingleCellExperiment(seurat_object)
+
+# 3. Run doublet detection
+sce <- scDblFinder(sce)
+
+# 4. Add doublet classification back to Seurat metadata
+seurat_object$scDblFinder_class <- sce$scDblFinder.class
+
+# 5. Normalize data (default layer is set)
+seurat_object <- NormalizeData(seurat_object)
+
+# 6. Find variable features
+seurat_object <- FindVariableFeatures(seurat_object)
+
+# 7. Scale data
+seurat_object <- ScaleData(seurat_object)
+
+# 8. Run PCA
+seurat_object <- RunPCA(seurat_object)
+
+# 9. Run UMAP
+seurat_object <- RunUMAP(seurat_object, dims = 1:25)
+
+# 10. Find neighbors and clusters (used cluters from Loupe, but tried to see analysis here too)
+seurat_object <- FindNeighbors(seurat_object, dims = 1:25)
+seurat_object <- FindClusters(seurat_object, resolution = 0.5)
+
+# 11. Subset singlets for downstream analysis
+seurat_singlets <- subset(seurat_object, subset = scDblFinder_class == "singlet")
+
+# 12. (Optional) Save singlets object
+saveRDS(seurat_singlets, "seurat_singlets_processed.rds")
+
+
+
+seurat_singlets <- readRDS("seurat_singlets.rds")
+
+
+
+Idents(seurat_singlets) <- "clusters"
+
+# Get DE genes for each cluster vs. all others
+de_A <- FindMarkers(seurat_singlets, ident.1 = "Merozoite-A", only.pos = FALSE, min.pct = .25, logfc.threshold = .25)
+de_B <- FindMarkers(seurat_singlets, ident.1 = "Merozoite-B", only.pos = FALSE, min.pct = .25, logfc.threshold = .25)
+de_C <- FindMarkers(seurat_singlets, ident.1 = "Merozoite-C", only.pos = FALSE, min.pct = .25, logfc.threshold = .25)
+
+# Get gene names
+genes_A <- rownames(de_A)
+genes_B <- rownames(de_B)
+genes_C <- rownames(de_C)
+
+#Make sure you filter out low-quality results (based on adjusted p-value):
+genes_A <- rownames(de_A[de_A$p_val_adj < 0.05, ])
+genes_B <- rownames(de_B[de_B$p_val_adj < 0.05, ])
+genes_C <- rownames(de_C[de_C$p_val_adj < 0.05, ])
+
+
+
+venn.plot <- venn.diagram(
+  x = list(
+    "Merozoite-A" = genes_A,
+    "Merozoite-B" = genes_B,
+    "Merozoite-C" = genes_C
+  ),
+  filename = NULL,  # So we can plot it directly
+  fill = c("#66c2a5", "#fc8d62", "#8da0cb"),
+  alpha = 0.6,
+  cex = 2.5,
+  cat.cex = 2.5,
+  cat.fontface = "bold",
+  margin = 0.1
+)
+
+# Clear previous plots
+grid.newpage()
+
+# Display the plot
+grid.draw(venn.plot)
+
+
+
+
+plot_list <- list(
+  FeaturePlot(seurat_singlets, features = genes[1], pt.size = 1.5, order = TRUE) + 
+    scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+    labs(title = "GRA11A") +
+    theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+          plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"),
+          legend.position = "none"),
+  
+  FeaturePlot(seurat_singlets, features = genes[2], pt.size = 1.5, order = TRUE) + 
+    scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+    labs(title = "GRA11B") +
+    theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+          plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"),
+          legend.position = "none"),
+  
+  FeaturePlot(seurat_singlets, features = genes[3], pt.size = 1.5, order = TRUE) + 
+    scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+    labs(title = "GRA80") +
+    theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+          plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"),
+          legend.position = "none"),
+  
+  FeaturePlot(seurat_singlets, features = genes[4], pt.size = 1.5, order = TRUE) + 
+    scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+    labs(title = "GRA81") +
+    theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+          plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"),
+          legend.position = "none"),
+  
+  FeaturePlot(seurat_singlets, features = genes[5], pt.size = 1.5, order = TRUE) + 
+    scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+    labs(title = "GRA82") +
+    theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+          plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"),
+          legend.position = "none"),
+  
+  FeaturePlot(seurat_singlets, features = genes[6], pt.size = 1.5, order = TRUE) + 
+    scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+    labs(title = "MIC17A") +
+    theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+          plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+)
+
+# 4. Combine with 3 columns and shared legend
+wrap_plots(plot_list, ncol = 3, guides = "collect") & theme(legend.position = "right")
+
+
+
+
+
+# 3. Create plots with consistent color scale from light gray to blue
+plot_list <- list(
+  FeaturePlot(seurat_singlets, features = genes[1], pt.size = 1.5, order = TRUE) + 
+    scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+    labs(title = "TGME49_290200") +
+    theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+          plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"),
+          legend.position = "none"),
+  
+  FeaturePlot(seurat_singlets, features = genes[2], pt.size = 1.5, order = TRUE) + 
+    scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+    labs(title = "SRS22B") +
+    theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+          plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"),
+          legend.position = "none"),
+  
+  FeaturePlot(seurat_singlets, features = genes[3], pt.size = 1.5, order = TRUE) + 
+    scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+    labs(title = "TGME49_266960") +
+    theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+          plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"),
+          legend.position = "none"),
+  
+  FeaturePlot(seurat_singlets, features = genes[4], pt.size = 1.5, order = TRUE) + 
+    scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+    labs(title = "TGME49_315680") +
+    theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+          plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"),
+          legend.position = "none")).   ,
+
+FeaturePlot(seurat_singlets, features = genes[5], pt.size = 1.5, order = TRUE) + 
+  scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+  labs(title = "GRA82") +
+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"),
+        legend.position = "none")),
+
+FeaturePlot(seurat_singlets, features = genes[6], pt.size = 1.5, order = TRUE) + 
+  scale_color_gradient(low = "lightgray", high = "blue", limits = c(global_min, global_max)) +
+  labs(title = "MIC17A") +
+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+)
+
+# 4. Combine with 3 columns and shared legend
+wrap_plots(plot_list, ncol = 2, guides = "collect") & theme(legend.position = "right")
+
+
+
+
+
+
+#Tachyzoites
+
+p1 <- FeaturePlot(seurat_singlets, features = "SAG1", keep.scale = "all", pt.size = 1.5, order = TRUE) + 
+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"), 
+        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+p2 <- FeaturePlot(seurat_singlets, features = "SAG2A", keep.scale = "all",pt.size = 1.5, order = TRUE) + 
+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+p3 <- FeaturePlot(seurat_singlets, features = "GRA3", keep.scale = "all",pt.size = 1.5, order = TRUE) + 
+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+p4 <- FeaturePlot(seurat_singlets, features = "GRA5", keep.scale = "all",pt.size = 1.5, order = TRUE) + 
+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+plot_grid(p1, p2, p3, p4, ncol = 2)
+
+
+
+
+#BRP1+
+
+B1 <- FeaturePlot(seurat_singlets, features = "BRP1", keep.scale = "all", pt.size = 1.5, order = TRUE) + 
+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"), 
+        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+B2 <- FeaturePlot(seurat_singlets, features = "EGFfamilydomaincontainingprotein-TGME49-275790", keep.scale = "all",pt.size = 1.5, order = TRUE) + 
+  labs(title = "TGME49_275790")+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+                                        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+B3 <- FeaturePlot(seurat_singlets, features = "ALV3", keep.scale = "all",pt.size = 1.5, order = TRUE) + 
+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+B4 <- FeaturePlot(seurat_singlets, features = "ALV12", keep.scale = "all",pt.size = 1.5, order = TRUE) + 
+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+plot_grid(B1, B2, B3, B4, ncol = 2)
+
+
+#Crypto female-sepcfic data
+Female_genes <- c(
+  "heavymetaltranslocatingPtypeATPasesubfamilyprotein-TGME49-201150",
+  "carriersuperfamilyprotein-TGME49-202880",
+  "OWP1",
+  "typeIfattyacidsynthaseputative-TGME49-204560",
+  "integralmembraneproteinputative-TGME49-205490",
+  "F5/8typeCdomaincontainingprotein-TGME49-205658",
+  "hypprot-TGME49-206640",
+  "hypprot-TGME49-209470",
+  "NADdependentglycerol3phosphatedehydrogenase-TGME49-210260",
+  "oocystwallprotein-TGME49-210950",
+  "CBSdomaincontainingprotein-TGME49-211350",
+  "GMCoxidoreductase-TGME49-213340",
+  "4'phosphopantetheinyltransferasesuperfamilyprotein-TGME49-214440",
+  "tetratricopeptiderepeatcontainingprotein-TGME49-214580",
+  "TPRrepeatcontainingprotein-TGME49-215500",
+  "phospholipidtranslocatingPtypeATPaseflippasesubfamilyprotein-TGME49-216380",
+  "meioticrecombinationproteinDMC1familyprotein-TGME49-216400",
+  "hypprot-TGME49-216890",
+  "ACC2",
+  "hypprot-TGME49-220570",
+  "ACC1",
+  "Ctrcoppertransporterfamilyprotein-TGME49-221350",
+  "SUB12",
+  "STARTdomaincontainingprotein-TGME49-223150",
+  "F5/8typeCdomaincontainingprotein-TGME49-223700",
+  "thioredoxinputative-TGME49-224060",
+  "adenosylhomocysteinaseputative-TGME49-225050",
+  "SCPfamilyextracellularsubfamilyprotein-TGME49-225220",
+  "hypprot-TGME49-226230",
+  "transmembraneaminoacidtransporterprotein-TGME49-227430",
+  "transmembraneaminoacidtransporterprotein-TGME49-227570",
+  "transmembraneaminoacidtransporterprotein-TGME49-227580",
+  "mitochondrialcarriersuperfamilyprotein-TGME49-228680",
+  "sarco/endoplasmicreticulumCa2ATPase-TGME49-230420",
+  "vesicleassociatedmembraneproteinputative-TGME49-230430",
+  "chitobiosyldiphosphodolicholbetamannosyltransferase-TGME49-230590",
+  "folate/biopterintransporterputative-TGME49-231420",
+  "pyrroline5carboxylatereductase-TGME49-236070",
+  "alpha/betahydrolasefolddomaincontainingprotein-TGME49-238200",
+  "SCPfamilyextracellularsubfamilyprotein-TGME49-239890",
+  "typeiibdnatopoisomerase-TGME49-240575",
+  "acetyltransferaseGNATfamilyprotein-TGME49-243600",
+  "NEKkinase-TGME49-244620",
+  "GMCoxidoreductase-TGME49-244850",
+  "hypprot-TGME49-245610",
+  "phospholipidtranslocatingPtypeATPaseflippasesubfamilyprotein-TGME49-247690",
+  "hypprot-TGME49-248730",
+  "methyltransferasedomaincontainingprotein-TGME49-248960",
+  "Ctrcoppertransporterfamilyprotein-TGME49-249200",
+  "alpha/betahydrolasefolddomaincontainingprotein-TGME49-250360",
+  "kinasepfkBfamilyprotein-TGME49-250880",
+  "glycosylhydrolasefamily31protein-TGME49-253030",
+  "hypprot-TGME49-253150",
+  "topoisomeraseVIAputative-TGME49-253480",
+  "hypprot-TGME49-254760",
+  "PA14domaincontainingprotein-TGME49-256040",
+  "PA14domaincontainingprotein-TGME49-258400",
+  "membraneproteinputative-TGME49-259590",
+  "TBPIP",
+  "Ctrcoppertransporterfamilyprotein-TGME49-262710",
+  "scavengerreceptorcysteinerichdomaincontainingprotein-TGME49-263410",
+  "F5/8typeCdomaincontainingprotein-TGME49-264070",
+  "SR1",
+  "MIC12",
+  "OWP3",
+  "oxidoreductaseputative-TGME49-269120",
+  "oxidoreductaseshortchaindehydrogenase/reductasefamilyprotein-TGME49-269400",
+  "hypprot-TGME49-271892",
+  "DNArepairproteinRAD51putative-TGME49-272900",
+  "hypprot-TGME49-273040",
+  "ionchannelprotein-TGME49-273380",
+  "hypprot-TGME49-273705",
+  "hypprot-TGME49-276155",
+  "PtypeATPase4putative-TGME49-278660",
+  "PA14domaincontainingprotein-TGME49-279440",
+  "hypprot-TGME49-282020",
+  "patchedfamilyprotein-TGME49-285470",
+  "notchdsldomaincontainingprotein-TGME49-285690",
+  "hypprot-TGME49-285920",
+  "hypprot-TGME49-286250",
+  "hypprot-TGME49-287490",
+  "hypprot-TGME49-288220",
+  "FIKKkinaseputative-TGME49-289050",
+  "hypprot-TGME49-290610",
+  "patchedfamilyprotein-TGME49-290870",
+  "Mnd1familyprotein-TGME49-290930",
+  "HORMAdomaincontainingprotein-TGME49-291860",
+  "typeIfattyacidsynthaseputative-TGME49-294820",
+  "vacuolartransporterchaperoneVTC2-TGME49-298630",
+  "DHHCzincfingerdomaincontainingprotein-TGME49-301370",
+  "zincfingerC3HC4typeRINGfingerdomaincontainingprotein-TGME49-304750",
+  "glycerol3phosphatedehydrogenasegpdhputative-TGME49-307570",
+  "CBSdomaincontainingprotein-TGME49-307580",
+  "membraneproteinputative-TGME49-310000",
+  "Dullardfamilyphosphatasedomaincontainingprotein-TGME49-310660",
+  "GMCoxidoreductase-TGME49-313950",
+  "SUB2",
+  "hypprot-TGME49-316140",
+  "calciumbindingegfdomaincontainingprotein-TGME49-318540",
+  "NEKkinase-TGME49-319700",
+  "patchedfamilyprotein-TGME49-320500",
+  "SAdenosylhomocysteinehydrolase-TGME49-326800", "hypprot-TGME49-286778", "MAMdomaincontainingprotein-TGME49-286782","TGME49_313725", "hypprot-TGME49-311070", "hypprot-TGME49-239670")
+
+# the above data has AO2, HOWP1, FD1 homologs (TGME49_313725 & TGME49-311070), FD2 (TGME49-239670). 108 genes in total.
+# Make sure all genes exist in your dataset
+Female_genes <- Female_genes[Female_genes %in% rownames(seurat_singlets)]
+
+
+# Create a combined log-normalized expression score
+# Seurat's "data" slot stores log-normalized expression values
+combined_expression <- Matrix::colMeans(
+  as.matrix(GetAssayData(seurat_singlets, slot = "data")[Female_genes, , drop = FALSE])
+)
+
+
+
+# Add that score as metadata
+seurat_singlets$combined_logexp <- combined_expression
+
+
+# Perform differential expression analysis
+de_Male1 <- FindMarkers(seurat_singlets, ident.1 = "Male-1", only.pos = FALSE, min.pct = 0.25, logfc.threshold = 1.5)
+de_Male2 <- FindMarkers(seurat_singlets, ident.1 = "Male-2", only.pos = FALSE, min.pct = 0.25, logfc.threshold = 1.5)
+de_Female <- FindMarkers(seurat_singlets, ident.1 = "Female", only.pos = FALSE, min.pct = 0.25, logfc.threshold = 1.5)
+
+# Filter by adjusted p-value
+genes_Male1 <- rownames(de_Male1[de_Male1$p_val_adj < 0.05, ])
+genes_Male2 <- rownames(de_Male2[de_Male2$p_val_adj < 0.05, ])
+genes_Female <- rownames(de_Female[de_Female$p_val_adj < 0.05, ])
+
+# Generate the Venn diagram
+venn.plot <- venn.diagram(
+  x = list(
+    "Male-1" = genes_Male1,
+    "Male-2" = genes_Male2,
+    "Female" = genes_Female
+  ),
+  filename = NULL,
+  fill = c("#66c2a5", "#fc8d62", "#8da0cb"),
+  alpha = 0.6,
+  cex = 1.5,
+  cat.cex = 1.5,
+  cat.fontface = "bold",
+  margin = 0.1
+)
+
+# Plot the diagram
+grid.newpage()
+grid.draw(venn.plot)
+
+
+
+
+#UMAP for pre-gametes to Male-2
+
+# Define clusters to keep and their corresponding colors
+subset_clusters <- c("pre-gametes", "Female", "Male-1", "Male-2", "Transitioning-Merozoites")
+cluster_colors <- c(
+  "pre-gametes" = "#FFFF33",       # yellow
+  "Female" = "#A65628",            # brown
+  "Male-1" = "#F781BF",            # pink
+  "Male-2" = "black",              # black
+  "Transitioning-Merozoites" = "#66C2A5"  # teal
+)
+
+# Subset the object
+seurat_subset <- subset(seurat_singlets, idents = subset_clusters)
+
+# Plot with custom colors
+DimPlot(seurat_subset, reduction = "umap", pt.size= 3, label = FALSE, repel = TRUE) +
+  scale_color_manual(values = cluster_colors) +
+  ggtitle("UMAP of Selected Clusters") +
+  theme(plot.title = element_text(size = 16, face = "bold", hjust = 0.5),  # Title font
+        axis.title = element_text(size = 18),                              # Axis title font
+        axis.text = element_text(size = 14),                               # Axis tick labels
+        legend.text = element_text(size = 25),                             # Legend text
+        legend.title = element_text(size = 14) )
+
+
+
+
+
+
+
+
+library(Seurat)
+library(EnhancedVolcano)
+
+# 1. Downsample to equal cell numbers
+n <- min(length(cells_male1), length(cells_female))
+
+set.seed(123)
+cells_male1_sub <- sample(cells_male1, n)
+cells_female_sub <- sample(cells_female, n)
+
+# 2. Subset Seurat object
+cells_to_keep <- c(cells_male1_sub, cells_female_sub)
+seurat_downsampled <- subset(seurat_singlets, cells = cells_to_keep)
+Idents(seurat_downsampled) <- "clusters"
+
+# 3. Run DE
+de <- FindMarkers(
+  seurat_downsampled,
+  ident.1 = "Male-1",
+  ident.2 = "Female",
+  only.pos = FALSE,
+  min.pct = 0,
+  logfc.threshold = 0.1
+)
+
+# 4. Generate EnhancedVolcano plot
+EnhancedVolcano(
+  de,
+  lab = rownames(de),
+  x = 'avg_log2FC',      # Change to 'log2FC' if using Seurat v5
+  y = 'p_val_adj',
+  title = 'Male-1 vs Female (Downsampled)',
+  subtitle = 'Differential Gene Expression',
+  pCutoff = 0.05,
+  FCcutoff = 0.5,
+  pointSize = 2.5,
+  labSize = 3.5,
+  col = c("grey30", "forestgreen", "royalblue", "red2"),
+  legendLabels = c('NS', 'Log2FC', 'Adj.P', 'Adj.P & Log2FC'),
+  legendPosition = 'right',
+  drawConnectors = TRUE,
+  widthConnectors = 0.5,
+  max.overlaps = 1000
+)
+
+
+
+
+
+EnhancedVolcano(de_female_vs_pregametes,
+                lab = rownames(de_female_vs_pregametes),
+                selectLab = top5_genes,
+                x = 'avg_log2FC',
+                y = 'p_val_adj',
+                title = 'Female vs Pre-gametes',
+                subtitle = 'Top 5 DE Genes (Downsampled)',
+                pCutoff = 0.05,
+                FCcutoff = 0.5,
+                pointSize = 2.5,
+                labSize = 4.0,
+                col = c("grey30", "forestgreen", "royalblue", "red2"),
+                legendLabels = c('NS', 'Log2FC', 'Adj.P', 'Adj.P & Log2FC'),
+                legendPosition = 'right',
+                drawConnectors = TRUE,
+                widthConnectors = 0.5
+)
+
+
+
+
+
+
+
++
+  theme(plot.title = element_text(size = 16, face = "bold", hjust = 0.5),  # Title font
+        axis.title = element_text(size = 18),                              # Axis title font
+        axis.text = element_text(size = 14),                               # Axis tick labels
+        legend.text = element_text(size = 25),                             # Legend text
+        legend.title = element_text(size = 14) )
+
+
+
+
+plots <- FeaturePlot(
+  seurat_singlets,
+  features = genes,
+  reduction = "umap",
+  pt.size = 1.2,
+  cols = c("lightgrey", "blue"),
+  order = TRUE,
+  combine = FALSE,
+  keep.scale = "all"
+)
+
+# Rename titles manually
+for (i in seq_along(plots)) {
+  plots[[i]] <- plots[[i]] + ggtitle(new_titles[i])
+}
+
+# Combine plots
+plots <- lapply(plots, function(p) p + coord_fixed())
+final_plot <- wrap_plots(plots, ncol = 2)
+final_plot
+
+
+
+
+
+#To load the file back
+seurat_singlets <- readRDS("seurat_singlets.rds")
+
+
+Female_Markers <- c("tetratricopeptiderepeatcontainingprotein-TGME49-214580",	"TPRrepeatcontainingprotein-TGME49-215500",	"ACC2",	"ACC1",	"transmembraneaminoacidtransporterprotein-TGME49-227570",	"transmembraneaminoacidtransporterprotein-TGME49-227580",	"mitochondrialcarriersuperfamilyprotein-TGME49-228680",	"alpha/betahydrolasefolddomaincontainingprotein-TGME49-238200",	"NEKkinase-TGME49-244620",	"GMCoxidoreductase-TGME49-244850",	"hypprot-TGME49-253150",	"hypprot-TGME49-254760",	"oxidoreductaseputative-TGME49-269120",	"oxidoreductaseshortchaindehydrogenase/reductasefamilyprotein-TGME49-269400",	"hypprot-TGME49-271892",	"DNArepairproteinRAD51putative-TGME49-272900",	"hypprot-TGME49-276155", "hypprot-TGME49-311070","hypprot-TGME49-239670",	"patchedfamilyprotein-TGME49-285470",	"notchdsldomaincontainingprotein-TGME49-285690",	"hypprot-TGME49-286250", "hypprot-TGME49-313725",	"hypprot-TGME49-288220",	"typeIfattyacidsynthaseputative-TGME49-294820",	"zincfingerC3HC4typeRINGfingerdomaincontainingprotein-TGME49-304750",	"patchedfamilyprotein-TGME49-320500")
+
+Male_Makers <- c("dyneinlightchain2Bcytoplasmicputative-TGME49-239550",	"axonemaldyneinlightchainp33putative-TGME49-258880",	"dyneinlightpolypeptide4axonemalputative-TGME49-291160",	"Tctex1familyprotein-TGME49-201750",	"dyneinintermediatechainputative-TGME49-254020",	"dyneinheavychainfamilyprotein-TGME49-261022",	"dyneinheavychainfamilyprotein-TGME49-203135",	"dyneinheavychainputative-TGME49-243482",	"dyneinheavychain2putative-TGME49-249840",	"dyneinheavychainnterminalregion2protein-TGME49-273478",	"radialspokeprotein3protein-TGME49-254180",	"Radialspokeheadprotein9putative-TGME49-255200",	"radialspokeheadfamilyprotein-TGME49-233330",	"centrinfamilyprotein-TGME49-237490",	"hypprot-TGME49-260000",	"spermassociatedantigen6putative-TGME49-297820",	"B9domaincontainingprotein-TGME49-283765",	"hypprot-TGME49-249365",	"hypprot-TGME49-253500",	"hypprot-TGME49-250720",	"intraflagellartransport80familyprotein-TGME49-293890",	"IFT81",	"hypprot-TGME49-215180",	"kinesinmotordomaincontainingprotein-TGME49-315845",	"kinesinmotordomaincontainingprotein-TGME49-270210",	"kinesinputative-TGME49-286660",	"kinesinrelatedprotein3Aputative-TGME49-211910",	"calmodulinbindingcarboxyterminalkinesinlikefamilyproteinputative-TGME49-285410",	"Kinesinassociatedprotein-TGME49-230135",	"flagellar/basalbodyproteinPACRGfamilyprotein-TGME49-310480",	"hypprot-TGME49-212075",	"HSHIPPO1putative-TGME49-243550",	"hypprot-TGME49-293850",	"hypprot-TGME49-297670",	"hypprot-TGME49-217390",	"ATPasefamilyassociatedwithvariouscellularactivitiesAAAdomaincontainingprotein-TGME49-286932",	"ATPasefamilyassociatedwithvariouscellularactivitiesAAAdomaincontainingprotein-TGME49-230830",	"EFhandfamilyprotein-TGME49-272360",	"hypprot-TGME49-217650",	"PF2arrestspecificprotein8/11putative-TGME49-248225",	"tetratricopeptiderepeatcontainingprotein-TGME49-207410",	"hypprot-TGME49-273472",	"hypprot-TGME49-312980",	"leucinerichrepeatcontainingprotein-TGME49-233940",	"hypprot-TGME49-202970")
+
+
+# Step 1: Get log-normalized expression matrix (usually log1p-transformed counts)
+expr_mat <- GetAssayData(seurat_singlets, slot = "data")
+
+# Step 2: Filter to only genes present in the Seurat object
+Male_genes <- Male_Markers[Male_Markers %in% rownames(expr_mat)]
+expr_subset <- expr_mat[Male_genes, ]
+
+# Step 3: Convert back to raw counts (if already log-transformed), then sum per cell
+raw_counts <- expm1(expr_subset)  # reverse log1p (exp - 1)
+sum_expr <- Matrix::colSums(raw_counts)
+
+# Step 4: Take log2 of the summed expression (add pseudocount to avoid log2(0))
+log2_sum_expr <- log2(sum_expr + 1)
+
+# Step 5: Store in metadata
+seurat_singlets$Male_Log2Sum <- log2_sum_expr
+
+# Step 6: Plot using FeaturePlot
+FeaturePlot(seurat_singlets, features = "Male_Log2Sum", cols = c("lightgrey", "blue"))
+
+
+
+
+
+
+
+FeaturePlot(
+  seurat_singlets, pt.size = 1.5, order = TRUE,
+  features = "Female_Log2Sum",
+  cols = c("lightgray", "blue")
+) +    ggtitle("Female-specific genes")+ theme(
+  plot.title = element_text(size = 32, face = "bold", hjust = 0.5),  # Title font
+  axis.title = element_text(size = 30, face = "bold"),                              # Axis title font
+  axis.text = element_text(size = 18),                               # Axis tick labels
+  legend.text = element_text(size = 16),                             # Legend text
+  legend.title = element_text(size = 14)                             # Legend title
+)
+
+
+#Plot for Males
+valid_male_genes <- Male_Makers[Male_Makers %in% rownames(seurat_singlets)]
+
+# Calculate log2 sum expression (+1 to avoid log(0))
+male_expr_log2sum <- log2(Matrix::colSums(GetAssayData(seurat_singlets, slot = "counts")[valid_male_genes, , drop = FALSE]) + 1)
+
+# Add this as metadata to the Seurat object
+seurat_singlets$Male_Markers_Log2Sum <- male_expr_log2sum[colnames(seurat_singlets)]
+
+# Plot it using FeaturePlot, making sure higher expression cells are on top
+FeaturePlot(
+  seurat_singlets, pt.size = 1.5, order = TRUE,
+  features = "Male_Markers_Log2Sum",
+  cols = c("lightgray", "blue")  
+) +  ggtitle("Male-specific genes")  + theme(
+  plot.title = element_text(size = 32, face = "bold", hjust = 0.5),  # Title font
+  axis.title = element_text(size = 30,face = "bold"),                              # Axis title font
+  axis.text = element_text(size = 18),                               # Axis tick labels
+  legend.text = element_text(size = 22),                             # Legend text
+  legend.title = element_text(size = 14)                             # Legend title
+)
+
+
+
+
+
+C1 <- FeaturePlot(seurat_singlets, features = "NAD/NADPoctopine/nopalinedehydrogenasealphahelicaldomaincontainingprotein-TGME49-290200", keep.scale = "all", pt.size = 1.5, order = TRUE) + 
+  labs(title = "TGME49_290200")+ theme(axis.title = element_text(size = 25, face = "bold", color = "black"), 
+                                       plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+C2 <- FeaturePlot(seurat_singlets, features = "SRS22B", keep.scale = "all",pt.size = 1.5, order = TRUE) + 
+  theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+        plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+C3 <- FeaturePlot(seurat_singlets, features = "betatubulin-TGME49-266960", keep.scale = "all",pt.size = 1.5, order = TRUE) + 
+  labs(title = "TGME49_266960")+theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+                                      plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+C4 <- FeaturePlot(seurat_singlets, features = "vacuolarproteinsortingassociatedproteinvps4putative-TGME49-315680", keep.scale = "all",pt.size = 1.5, order = TRUE) + 
+  labs(title = "TGME49_315680")+ theme(axis.title = element_text(size = 25, face = "bold", color = "black"),
+                                       plot.title = element_text(size = 32, face = "bold", family = "Times New Roman"))
+
+plot_grid(C1, C2, C3,C4, ncol = 2)
+
+
+
+# The dotplot for genes in cluster 1 to 5: 
+
+dotplot_obj <- DotPlot(seurat_subset, features = unique(top_unique$gene), group.by = "clusters", dot.scale = 12) +  # increase dot size here
+  scale_color_gradient(low = "lightgray", high = "blue") +
+  # Remove scale_size() because dot.scale handles size scaling internally
+  theme_minimal(base_size = 15) +
+  theme(
+    axis.text.x = element_text(size = 18, face = "bold", color = "black", angle = 45),
+    axis.text.y = element_text(face = "bold", hjust = 1, color = "black",angle = 45, margin = margin(t = 5, b = 5)),
+    axis.title.x = element_text(size = 25, face = "bold", color = "black"),  # Increase X axis title size
+    axis.title.y = element_text(size = 25, face = "bold", color = "black"),  # Increase Y axis title size
+    legend.text = element_text(size = 14),
+    legend.title = element_text(size = 18),
+    legend.position = "top", legend.justification = c(2, 0),
+    legend.box = "horizontal",
+    plot.title = element_text(size = 25, face = "bold", hjust = 0.5)
+  ) +
+  labs(title = "Unique Top DE Genes per Clusters", x = "Genes", y = "Clusters") +
+  coord_flip()
+
+
+
+
+#Comparing data with EES
+# for top 100 genes in BRP1 cluster:
+
+
+# Define BRP1 gene list
+BRP1_genes <- c(
+  "TGME49_248445", "TGME49_229280", "TGME49_266090", "TGME49_289910", "TGME49_285150",
+  "TGME49_315520", "TGME49_267642", "TGME49_225690", "TGME49_255450", "TGME49_316340",
+  "TGME49_234400", "TGME49_236060", "TGME49_222100", "TGME49_245475", "TGME49_316290",
+  "TGME49_247960", "TGME49_280670", "TGME49_270940", "TGME49_271935", "TGME49_264990",
+  "TGME49_275795", "TGME49_237190", "TGME49_271930", "TGME49_235370", "TGME49_245480",
+  "TGME49_268680", "TGME49_216460", "TGME49_322000", "TGME49_225300", "TGME49_266300",
+  "TGME49_224540", "TGME49_209985", "TGME49_256030", "TGME49_315770", "TGME49_243382",
+  "TGME49_293540", "TGME49_236860", "TGME49_253100", "TGME49_255895", "TGME49_306455",
+  "TGME49_268660", "TGME49_275790", "TGME49_322010", "TGME49_230350", "TGME49_258360",
+  "TGME49_220900", "TGME49_275798", "TGME49_214070", "TGME49_299060", "TGME49_237180",
+  "TGME49_253140", "TGME49_269960", "TGME49_220060", "TGME49_212775", "TGME49_300090",
+  "TGME49_313900", "TGME49_201630", "TGME49_307020", "TGME49_232780", "TGME49_301420",
+  "TGME49_225105", "TGME49_316280", "TGME49_212770", "TGME49_305590", "TGME49_313380",
+  "TGME49_258900", "TGME49_235690", "TGME49_285425", "TGME49_244080", "TGME49_297070",
+  "TGME49_232020", "TGME49_252200", "TGME49_212980", "TGME49_318525", "TGME49_214080",
+  "TGME49_310220", "TGME49_221560", "TGME49_313780", "TGME49_294610", "TGME49_221270",
+  "TGME49_233010", "TGME49_320515", "TGME49_310970", "TGME49_229390", "TGME49_210420",
+  "TGME49_243250", "TGME49_241000", "TGME49_225320", "TGME49_231160", "TGME49_282070",
+  "TGME49_246720", "TGME49_270350", "TGME49_240570", "TGME49_267500", "TGME49_238210",
+  "TGME49_310230", "TGME49_218550", "TGME49_230205", "TGME49_243200"
+)
+
+
+
+BRP1 <- data %>%
+  filter(`ToxoDB ID` %in% BRP1_genes)
+
+# Extract only the normalized counts columns
+heatmap_matrix <- BRP1 %>%
+  select(`EES1 (normalised counts)`,
+         `EES2-A (normalised counts)`,
+         `EES2-B (normalised counts)`,
+         `EES3-A (normalised counts)`,
+         `EES3-B (normalised counts)`,
+         `EES4-A (normalised counts)`,
+         `EES4-B (normalised counts)`,
+         `EES5 (normalised counts)`) %>%
+  as.matrix()
+
+# Set gene IDs as row names
+rownames(heatmap_matrix) <- BRP1$`ToxoDB ID`
+
+# Optional: Clean column names
+colnames(heatmap_matrix) <- gsub(" \\(normalised counts\\)", "", colnames(heatmap_matrix))
+
+
+# Scale (z-score) the rows
+z_scores <- t(scale(t(heatmap_matrix)))
+
+# Compute summary statistics
+sample_stats <- data.frame(
+  Sample = colnames(z_scores),
+  MedianZscore = apply(z_scores, 2, median, na.rm = TRUE),
+  SD = apply(z_scores, 2, sd, na.rm = TRUE)
+)
+
+
+# Add bounds for ribbon
+sample_stats <- sample_stats %>%
+  mutate(
+    ymin = MedianZscore - SD,
+    ymax = MedianZscore + SD
+  )
+
+# Export full source data
+write.csv(
+  sample_stats,
+  "Fig3F.csv",
+  row.names = FALSE
+)
+
+
+MeroA_genes <- c("TGME49_264430", "TGME49_314070", "TGME49_293190", "TGME49_294330", "TGME49_228160",
+                 "TGME49_305110", "TGME49_316130", "TGME49_243170", "TGME49_226030", "TGME49_255460",
+                 "TGME49_243150", "TGME49_211600", "TGME49_208550", "TGME49_221480", "TGME49_293000",
+                 "TGME49_293440", "TGME49_300130", "TGME49_318880", "TGME49_243110", "TGME49_266600",
+                 "TGME49_248740", "TGME49_243160", "TGME49_282200", "TGME49_232400", "TGME49_278030",
+                 "TGME49_259030", "TGME49_243930", "TGME49_243130", "TGME49_244400", "TGME49_204320",
+                 "TGME49_264420", "TGME49_222430", "TGME49_202930", "TGME49_294550", "TGME49_216820",
+                 "TGME49_256800", "TGME49_315980", "TGME49_205730", "TGME49_265790", "TGME49_306270",
+                 "TGME49_287040", "TGME49_235340", "TGME49_200270", "TGME49_319090", "TGME49_217688",
+                 "TGME49_225820", "TGME49_312630", "TGME49_305930", "TGME49_229930", "TGME49_219742",
+                 "TGME49_254960", "TGME49_202390", "TGME49_246080", "TGME49_246940", "TGME49_216970",
+                 "TGME49_226020", "TGME49_321420", "TGME49_318220", "TGME49_278360", "TGME49_289370",
+                 "TGME49_246130", "TGME49_313760", "TGME49_232410", "TGME49_232130", "TGME49_220510",
+                 "TGME49_295662", "TGME49_238530", "TGME49_265520", "TGME49_286580", "TGME49_231880",
+                 "TGME49_242070", "TGME49_254000", "TGME49_223870", "TGME49_311890", "TGME49_234410",
+                 "TGME49_220380", "TGME49_263850", "TGME49_293460", "TGME49_209180", "TGME49_232280",
+                 "TGME49_311230", "TGME49_240330", "TGME49_293720", "TGME49_309990", "TGME49_267660",
+                 "TGME49_240370", "TGME49_277510", "TGME49_209600", "TGME49_291880", "TGME49_240325",
+                 "TGME49_226040", "TGME49_243100", "TGME49_202050", "TGME49_297470", "TGME49_248460",
+                 "TGME49_318360", "TGME49_257925", "TGME49_318130", "TGME49_308860", "TGME49_263180")
+
+
+
+MeroA <- data %>%
+  filter(`ToxoDB ID` %in% MeroA_genes)
+
+heatmap_matrix <- MeroA %>%
+  select(`EES1 (normalised counts)`,
+         `EES2-A (normalised counts)`,
+         `EES2-B (normalised counts)`,
+         `EES3-A (normalised counts)`,
+         `EES3-B (normalised counts)`,
+         `EES4-A (normalised counts)`,
+         `EES4-B (normalised counts)`,
+         `EES5 (normalised counts)`) %>%
+  as.matrix()
+
+rownames(heatmap_matrix) <- MeroA$`ToxoDB ID`
+
+colnames(heatmap_matrix) <- gsub(" \\(normalised counts\\)", "", colnames(heatmap_matrix))
+
+z_scores <- t(scale(t(heatmap_matrix)))
+
+
+# Compute summary statistics
+sample_stats <- data.frame(
+  Sample = colnames(z_scores),
+  MedianZscore = apply(z_scores, 2, median, na.rm = TRUE),
+  SD = apply(z_scores, 2, sd, na.rm = TRUE)
+)
+
+
+# Add bounds for ribbon
+sample_stats <- sample_stats %>%
+  mutate(
+    ymin = MedianZscore - SD,
+    ymax = MedianZscore + SD
+  )
+
+
+# Plot
+library(ggplot2)
+
+ggplot(sample_stats, aes(x = Sample, y = MedianZscore, group = 1)) +
+  geom_ribbon(aes(ymin = ymin, ymax = ymax), fill = "#D55E00", alpha = 0.2) +  # Shaded band
+  geom_line(color = "#D55E00", size = 2.5) +
+  geom_point(size = 5, color = "#D55E00") +
+  scale_y_continuous(limits = c(-2.5, 2.5), breaks = seq(-3, 2.5, 0.5), expand = c(0, 0)) +
+  theme_minimal(base_size = 16, base_family = "Times New Roman") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, face = "bold", color = "black", size = 45),
+    axis.text.y = element_text(face = "bold", color = "black", size = 45),
+    axis.title = element_text(face = "bold", color = "black", size = 45),
+    plot.title = element_text(size = 47, face = "bold", hjust = 0.5),
+    panel.grid.major = element_line(color = "gray85"),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(fill = "white", color = NA),
+    panel.border = element_rect(color = "black", size = 1, fill = NA),
+    plot.margin = margin(15, 15, 15, 15)
+  ) +
+  labs(
+    title = "Median Z-score Across EES (Merozoite-A Genes)",
+    x = "Sample",
+    y = "Median Z-score"
+  )
+
+
+
+# Plot
+library(ggplot2)
+
+ggplot(sample_stats, aes(x = Sample, y = MedianZscore, group = 1)) +
+  geom_ribbon(aes(ymin = ymin, ymax = ymax), fill = "#D55E00", alpha = 0.2) +  # Shaded band
+  geom_line(color = "#D55E00", size = 2.5) +
+  geom_point(size = 5, color = "#D55E00") +
+  scale_y_continuous(limits = c(-2.5, 2.5), breaks = seq(-3, 2.5, 0.5), expand = c(0, 0)) +
+  theme_minimal(base_size = 16, base_family = "Times New Roman") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, face = "bold", color = "black", size = 45),
+    axis.text.y = element_text(face = "bold", color = "black", size = 45),
+    axis.title = element_text(face = "bold", color = "black", size = 45),
+    plot.title = element_text(size = 50, face = "bold", hjust = 0.5),
+    panel.grid.major = element_line(color = "gray85"),
+    panel.grid.minor = element_blank(),
+    panel.background = element_rect(fill = "white", color = NA),
+    panel.border = element_rect(color = "black", size = 1, fill = NA),
+    plot.margin = margin(15, 15, 15, 15)
+  ) +
+  labs(
+    title = "Median Z-score Across EES (BRP1 Genes)",
+    x = "Sample",
+    y = "Median Z-score"
+  )
+
+
+# Export full source data
+write.csv(
+  sample_stats,
+  "Fig3I.csv",
+  row.names = FALSE
+)
+
+
+
+
+
+
+#Loading data on gRNA, downloded from Loupe
+Protospacer <- read.csv("~/Downloads/Protospacer.csv")
+View(Protospacer)
+
+library(dplyr)
+
+# Only significant AND positive fold change
+
+sig_AP2X6_up <- Protospacer %>% 
+  filter(`AP2X6.1.P.Value` < 0.05 & `AP2X6.1.Log2.Fold.Change` > 0)
+
+sig_311070_2_up <- Protospacer %>% 
+  filter(`hypprot_TGME49_311070.2.P.Value` < 0.05 & `hypprot_TGME49_311070.2.Log2.Fold.Change` > 0)
+
+sig_297410_2_up <- Protospacer %>% 
+  filter(`hypprot_TGME49_297410.2.P.Value` < 0.05 & `hypprot_TGME49_297410.2.Log2.Fold.Change` > 0)
+
+sig_SRS15B_2_up <- Protospacer %>% 
+  filter(`SRS15B.2.P.Value` < 0.05 & `SRS15B.2.Log2.Fold.Change` > 0)
+
+sig_SRS32_1_up <- Protospacer %>% 
+  filter(`SRS32.1.P.Value` < 0.05 & `SRS32.1.Log2.Fold.Change` > 0)
+
+
+gene_lists_up <- list(
+  AP2X6_1 = sig_AP2X6_up$FeatureID,
+  hypprot_311070_2 = sig_311070_2_up$FeatureID,
+  hypprot_297410_2 = sig_297410_2_up$FeatureID,
+  SRS15B_2 = sig_SRS15B_2_up$FeatureID,
+  SRS32_1 = sig_SRS32_1_up$FeatureID
+)
+
+
+venn.plot <- venn.diagram(
+  x = gene_lists_up,
+  filename = NULL,
+  fill = c("red", "blue", "green", "orange", "purple"),
+  alpha = 0.5,
+  cex = 1.5,
+  cat.cex = 1.2,
+  cat.pos = 0,
+  cat.dist = 0.05,
+  main = "Overlap of Significant Genes (All Directions)",
+  main.cex = 1.5,
+  margin = 0.1
+)
+
+# Draw the Venn diagram
+grid.draw(venn.plot)
+
+
+
+
+#oocyst shedding
+
+data <- read.csv("/Users/hisham/Downloads/AP2X6_KO_VS_WT_Oocyst_shedding.csv", stringsAsFactors = FALSE)
+
+# 2) QUICK SANITY CHECK (optional but helpful)
+# print(colnames(data))
+# head(data)
+
+# Expected columns from your earlier messages:
+# "Cat", "Weight..g.", "DPI", "Oocyst.ml", "total.Volume..ml.", "SampleID"
+
+# 3) Create numeric DPI, group, and oocyst metrics
+data <- data %>%
+  # drop fully empty rows (e.g., separators you had before)
+  filter(!is.na(Cat)) %>%
+  mutate(
+    # extract the number from "3DPI", "10DPI", etc.
+    DPI_num = as.numeric(str_remove(DPI, "DPI")),
+    
+    # compute oocysts per gram
+    Oocysts_per_g = (Oocyst.ml * total.Volume..ml.) / Weight..g.,
+    
+    # guard against NaN/Inf if Weight==0 or total.Volume==0
+    Oocysts_per_g = ifelse(is.finite(Oocysts_per_g), Oocysts_per_g, NA_real_),
+    
+    # +1 so zeros can be shown on log scale
+    Oocysts_adj = Oocysts_per_g + 1
+  )
+
+# 4) Rename sample IDs Control_* -> WT_*
+data <- data %>%
+  mutate(SampleID = case_when(
+    SampleID == "Control_1" ~ "WT_1",
+    SampleID == "Control_2" ~ "WT_2",
+    TRUE ~ SampleID
+  ))
+
+# 5) (Optional) ensure lines connect across missing DPIs (without adding fake y values)
+
+data_completed <- data %>%
+  filter(!is.na(SampleID), !is.na(DPI_num)) %>%
+  group_by(SampleID) %>%
+  complete(DPI_num = seq(min(DPI_num, na.rm = TRUE), max(DPI_num, na.rm = TRUE), by = 1)) %>%
+  # carry SampleID into the completed rows
+  fill(SampleID, .direction = "downup") %>%
+
+  mutate(Group = ifelse(grepl("^WT", SampleID), "WT", "AP2X6_KO"))
+
+# We'll plot only the rows that have actual data (non-NA Oocysts_adj) so lines connect.
+data_to_plot <- data_completed %>% filter(!is.na(Oocysts_adj))
+
+# 6) Plot
+p <- ggplot(data_to_plot,
+            aes(x = DPI_num, y = Oocysts_adj, color = SampleID)) +
+  geom_line(linewidth = 1, alpha = 0.8) +
+  geom_point(size = 3) +
+  scale_y_log10(labels = comma_format()) +
+  scale_x_continuous(breaks = seq(3, 18, 1)) +
+  labs(
+    title = "Oocyst Shedding per Sample",
+    subtitle = "WT vs AP2X6_KO across all DPI",
+    x = "Days Post-Infection (DPI)",
+    y = "Oocysts per gram (log scale)",
+    color = "Sample"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x  = element_text(angle = 45, hjust = 1, face = "bold", color = "black", size = 20),
+    axis.text.y  = element_text(face = "bold", color = "black", size = 12),
+    axis.title.x = element_text(face = "bold", color = "black", size = 28),
+    axis.title.y = element_text(face = "bold", color = "black", size = 18),
+    plot.title   = element_text(face = "bold", hjust = 0.5, size = 28),
+    legend.title = element_text(face = "bold", size = 18),
+    legend.text  = element_text(size = 16)
+  )
+
+print(p)
+
+
+
+
+#For oocyst shedding
+# Create data frame
+df <- data.frame(
+  Strain = c("TgVEG_1", "TgVEG_2", "TgVEG△AP2X6_1", "TgVEG△AP2X6_1"),
+  `0DPI` = c("Seronegative", "Seronegative", "Seronegative", "Seronegative"),
+  `24DPI` = c("Seropositive", "Seropositive", "Seropositive", "Seropositive")
+)
+
+# Rename columns for display
+colnames(df) <- c("Strain", "0 DPI", "24 DPI")
+
+# Option 1: Simple table with kable
+kable(df, caption = "Serology Test Results at 0 DPI and 24 DPI", align = "c")
+
+# Option 2: Publication-ready table with flextable
+flextable(df) %>%
+  theme_vanilla() %>%
+  autofit()
